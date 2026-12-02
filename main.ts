@@ -77,9 +77,11 @@ class Solver {
   colBuf: Int8Array;
   colOut: Int8Array;
 
-  constructor(p: Puzzle, budget: number) {
+  probing = true;
+  constructor(p: Puzzle, budget: number, probing = true) {
     this.p = p;
     this.budget = budget;
+    this.probing = probing;
     const maxL = Math.max(p.w, p.h);
     let maxK = 0;
     for (const c of p.rows) maxK = Math.max(maxK, c.length);
@@ -111,10 +113,9 @@ class Solver {
       emptyPref[i + 1] = emptyPref[i] + (line[i] === EMPTY ? 1 : 0);
       filledPref[i + 1] = filledPref[i] + (line[i] === FILLED ? 1 : 0);
     }
-    const noEmpty = (a: number, b: number): boolean => emptyPref[b]! - emptyPref[a]! === 0;
-    const noFilled = (a: number, b: number): boolean => filledPref[b]! - filledPref[a]! === 0;
-    // fwd[j*S+i]: blocks 0..j-1 fit in [0, i).
-    for (let i = 0; i <= L; i++) fwd[i] = noFilled(0, i) ? 1 : 0;
+    // fwd[j*S+i]: blocks 0..j-1 fit in [0, i). Prefix differences are inlined
+    // in the loops below via emptyPref/filledPref (no closure calls).
+    for (let i = 0; i <= L; i++) fwd[i] = filledPref[i] === 0 ? 1 : 0;
     for (let j = 1; j <= k; j++) fwd[j * S] = 0; // no blocks fit in zero cells
     for (let j = 1; j <= k; j++) {
       const len = clue[j - 1]!;
@@ -123,7 +124,7 @@ class Solver {
       for (let i = 1; i <= L; i++) {
         let ok = fwd[base + i - 1] === 1 && line[i - 1] !== FILLED;
         const s = i - len;
-        if (!ok && s >= 0 && noEmpty(s, i)) {
+        if (!ok && s >= 0 && emptyPref[i]! - emptyPref[s]! === 0) {
           if (j === 1) ok = fwd[s] === 1;
           else ok = s >= 1 && line[s - 1] !== FILLED && fwd[prev + s - 1] === 1;
         }
@@ -133,7 +134,7 @@ class Solver {
     if (fwd[k * S + L] !== 1) return false;
     // bwd[j*S+i]: blocks j..k-1 fit in [i, L).
     const kb = k * S;
-    for (let i = 0; i <= L; i++) bwd[kb + i] = noFilled(i, L) ? 1 : 0;
+    for (let i = 0; i <= L; i++) bwd[kb + i] = filledPref[L]! - filledPref[i]! === 0 ? 1 : 0;
     for (let j = 0; j < k; j++) bwd[j * S + L] = 0; // remaining blocks fit in zero cells
     for (let j = k - 1; j >= 0; j--) {
       const len = clue[j]!;
@@ -142,7 +143,7 @@ class Solver {
       for (let i = L - 1; i >= 0; i--) {
         let ok = line[i] !== FILLED && bwd[base + i + 1] === 1;
         const e = i + len;
-        if (!ok && e <= L && noEmpty(i, e)) {
+        if (!ok && e <= L && emptyPref[e]! - emptyPref[i]! === 0) {
           if (j === k - 1) ok = bwd[kb + e] === 1;
           else ok = e < L && line[e] !== FILLED && bwd[next + e + 1] === 1;
         }
@@ -162,7 +163,7 @@ class Solver {
     for (let j = 0; j < k; j++) {
       const len = clue[j]!;
       for (let s = 0; s + len <= L; s++) {
-        if (!noEmpty(s, s + len)) continue;
+        if (emptyPref[s + len]! - emptyPref[s]! !== 0) continue;
         const left = j === 0
           ? fwd[s] === 1
           : s >= 1 && line[s - 1] !== FILLED && fwd[j * S + s - 1] === 1;
@@ -320,9 +321,11 @@ class Solver {
     return best;
   }
 
-  dfs(grid: Int8Array): boolean {
+  dfs(grid: Int8Array, changedCell = -1): boolean {
     if (this.solution !== null || this.outOfBudget) return this.solution !== null;
-    const st = this.probe(grid);
+    const st = this.probing
+      ? this.probe(grid)
+      : this.propagate(grid, ...(changedCell < 0 ? this.allDirty() : this.singleDirty(changedCell)));
     if (st === SOLVED) { this.solution = grid.slice(); return true; }
     if (st !== STUCK || this.outOfBudget) return false;
     const cell = this.branchCell(grid);
@@ -330,7 +333,7 @@ class Solver {
     for (const v of [FILLED, EMPTY]) {
       const g = grid.slice();
       g[cell] = v;
-      if (this.dfs(g)) return true;
+      if (this.dfs(g, cell)) return true;
       if (this.outOfBudget || this.solution !== null) return this.solution !== null;
     }
     return false;
@@ -365,8 +368,14 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 for (const id of readdirSync(I).sort()) {
   const puzzle = parsePuzzle(readFileSync(join(I, id, 'puzzle.txt'), 'utf8'));
   // Work budget scales with size; counted in line solves, never in wall time.
-  const budget = 60000 + 1200 * (puzzle.w + puzzle.h);
-  const solver = new Solver(puzzle, budget);
+  // Medium puzzles vary a lot in difficulty (some need ~300k line solves),
+  // so they get the largest budget. Large puzzles (60-70 a side) resist
+  // probing, so they get a small line-solving-only budget: a lottery ticket,
+  // never a time sink.
+  const s = puzzle.w + puzzle.h;
+  const big = s >= 110;
+  const budget = big ? 30000 : s >= 60 ? 320000 : 60000;
+  const solver = new Solver(puzzle, budget, !big);
   const grid = solver.solve();
   mkdirSync(join(O, id), { recursive: true });
   writeFileSync(join(O, id, 'solution.txt'), gridText(puzzle, grid));
