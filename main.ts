@@ -368,13 +368,14 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 for (const id of readdirSync(I).sort()) {
   const puzzle = parsePuzzle(readFileSync(join(I, id, 'puzzle.txt'), 'utf8'));
   // Work budget scales with size; counted in line solves, never in wall time.
-  // Medium puzzles vary a lot in difficulty (some need ~300k line solves),
-  // so they get the largest budget. Large puzzles (60-70 a side) resist
+  // Medium puzzles vary a lot in difficulty (fresh draws needed up to ~660k
+  // line solves, and some need far more), so they get the largest budget.
+  // Large puzzles (60-70 a side) resist
   // probing, so they get a small line-solving-only budget: a lottery ticket,
   // never a time sink.
   const s = puzzle.w + puzzle.h;
   const big = s >= 110;
-  const budget = big ? 30000 : s >= 60 ? 320000 : 60000;
+  const budget = big ? 30000 : s >= 60 ? 700000 : 60000;
   const solver = new Solver(puzzle, budget, !big);
   const grid = solver.solve();
   mkdirSync(join(O, id), { recursive: true });
